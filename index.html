@@ -19,6 +19,7 @@ button.no{background:#b23a48}
   <input id="project" placeholder="Project name" required>
   <label>Join before <input id="joinby" type="datetime-local" required></label>
   <label>Project deadline <input id="deadline" type="datetime-local" required></label>
+  <input id="expected" placeholder="Member names (Ravi, Swetha, Anu)" required>
   <button>Create group</button>
 </form>
 
@@ -103,8 +104,14 @@ function render() {
   el("members").innerHTML = "";
   members.forEach(m => add("members", m.name + " - " + m.skills + " (" + m.hours + " hrs/day)"));
 
-  let report = members.length + " member(s) joined" +
-    (Date.now() < joinBy ? "\nJoin before " + show(joinBy) : "\nJoin time over");
+  const joined = members.map(m => m.name.toLowerCase());
+  const missing = group.expected.filter(n => !joined.includes(n.toLowerCase()));
+  const pending = tasks.filter(t => !t.accepted);
+  const allAccepted = tasks.length > 0 && !pending.length;
+
+  let report = !missing.length ? "All members joined"
+    : Date.now() < joinBy ? "Waiting for: " + missing.join(", ") + "\nJoin before " + show(joinBy)
+    : "Join time over. Not joined (NO): " + missing.join(", ") + "\nPlease call them";
   pending.forEach(t => {
     const why = t.open ? "Rejected by " + (t.rejectedBy || []).join(", ")
       : Date.now() > ms(t.due) ? t.owner + " did not accept in time"
@@ -240,6 +247,7 @@ el("create").onsubmit = async e => {
     project: el("project").value.trim(),
     deadline: el("deadline").value,
     joinBy,
+    expected: el("expected").value.split(",").map(n => n.trim()).filter(Boolean),
     created: Date.now()
   });
   try { localStorage.setItem("leader_" + gid, "yes"); } catch (err) {}
