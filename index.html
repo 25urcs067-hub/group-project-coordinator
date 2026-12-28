@@ -16,7 +16,8 @@ button{background:#1f6f78;color:#fff;border:0}
 
 <form id="create" hidden>
   <input id="project" placeholder="Project name" required>
-  <label>Deadline <input id="deadline" type="date" required></label>
+  <label>Join before <input id="joinby" type="datetime-local" required></label>
+  <label>Project deadline <input id="deadline" type="datetime-local" required></label>
   <input id="expected" placeholder="Member names (Ravi, Swetha, Anu)" required>
   <button>Create group</button>
 </form>
@@ -64,6 +65,10 @@ try {
   isLeader = localStorage.getItem("leader_" + id) === "yes";
 } catch (e) {}
 
+// Works for numbers, "date time" and old date-only values
+const ms = v => typeof v === "number" ? v : Date.parse(v.includes("T") ? v : v + "T23:59");
+const show = v => new Date(ms(v)).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
+
 async function api(path, method = "GET", body) {
   const r = await fetch(DB + "/groups/" + path + ".json",
     { method, body: body && JSON.stringify(body) });
@@ -87,8 +92,8 @@ function add(box, text, label, action) {
 function render() {
   const members = Object.values(group.members || {});
   const tasks = group.tasks || [];
-  const daysLeft = Math.ceil((new Date(group.deadline + "T23:59") - Date.now()) / 86400000);
-  el("title").textContent = group.project + " (" + Math.max(daysLeft, 0) + " days left)";
+  const joinBy = group.joinBy || group.created + 20 * 60000;
+  el("title").textContent = group.project + " (ends " + show(group.deadline) + ")";
   el("leader").hidden = !isLeader;
   el("join").hidden = isLeader || !!me;
 
@@ -97,23 +102,23 @@ function render() {
 
   const joined = members.map(m => m.name.toLowerCase());
   const missing = group.expected.filter(n => !joined.includes(n.toLowerCase()));
-  const mins = Math.ceil(20 - (Date.now() - group.created) / 60000);
+  const open = Date.now() < joinBy;
   const pending = tasks.filter(t => !t.accepted).map(t => t.title);
   el("report").textContent =
     !missing.length ? "All members joined"
-    : mins > 0 ? "Waiting for: " + missing.join(", ") + "\n" + mins + " minutes left"
-    : "20 minutes over. Not joined (NO): " + missing.join(", ") + "\nPlease call them";
+    : open ? "Waiting for: " + missing.join(", ") + "\nJoin before " + show(joinBy)
+    : "Join time over. Not joined (NO): " + missing.join(", ") + "\nPlease call them";
   if (pending.length) el("report").textContent += "\nNot accepted: " + pending.join(", ");
   el("assign").hidden = tasks.length > 0;
 
   el("tasks").innerHTML = "";
   tasks.forEach((t, i) => {
     const waiting = i > 0 && !tasks[i - 1].done;
-    const late = !t.done && Date.now() > new Date(t.due + "T23:59");
-    let text = t.title + ": " + t.owner + "\n" + t.reason + "\nDue: " + t.due +
+    const late = !t.done && Date.now() > ms(t.due);
+    let text = t.title + ": " + t.owner + "\n" + t.reason + "\nDue: " + show(t.due) +
       (t.done ? "\nCompleted" : waiting ? "\nWaiting for " + tasks[i - 1].title : "") +
       (late ? "\nDELAYED" : "");
-    const total = Math.round((new Date(group.deadline + "T12:00") - group.created) / 86400000);
+    const total = Math.round((ms(group.deadline) - group.created) / 86400000);
     const w = Math.max(total - 1, 1);
     const first = Math.floor(i * w / 4) + 1, last = Math.ceil((i + 1) * w / 4);
     text += "\n\nDay " + first + ": " + steps[t.title][0] + "\nDay " + last + ": " + steps[t.title][1];
@@ -146,10 +151,14 @@ async function update(i, change) {
 
 el("create").onsubmit = async e => {
   e.preventDefault();
+  const joinBy = ms(el("joinby").value);
+  if (joinBy <= Date.now()) return alert("Join time must be later than now");
+  if (ms(el("deadline").value) <= joinBy) return alert("Deadline must be after join time");
   const gid = Math.random().toString(36).slice(2, 10);
   await api(gid, "PUT", {
     project: el("project").value.trim(),
     deadline: el("deadline").value,
+    joinBy,
     expected: el("expected").value.split(",").map(n => n.trim()).filter(Boolean),
     created: Date.now()
   });
@@ -175,17 +184,17 @@ el("assign").onclick = async () => {
   const members = Object.values(group.members || {});
   if (!members.length) return alert("No members joined yet");
   const load_ = members.map(() => 0);
-  const end = new Date(group.deadline + "T12:00");
-  const days = Math.max(Math.round((end - Date.now()) / 86400000), 1);
-  const workDays = Math.max(days - 1, 1); // 1 day buffer
+  const span = ms(group.deadline) - Date.now();
+  if (span <= 0) return alert("Deadline is already over");
+  const workSpan = span * 0.8; // keep 20% as buffer
   const tasks = ["Database","Backend","Frontend","Testing"].map((title, i) => {
     const key = title.toLowerCase();
     const skilled = members.filter(m => m.skills.split(/[,\s]+/).some(w => words[key].includes(w)));
     const score = m => (load_[members.indexOf(m)] + 1) / m.hours;
     const p = [...(skilled.length ? skilled : members)].sort((a, b) => score(a) - score(b))[0];
     load_[members.indexOf(p)]++;
-    const due = new Date(Date.now() + Math.ceil((i + 1) * workDays / 4) * 86400000);
-    return { title, owner: p.name, due: due.toLocaleDateString("en-CA"), accepted: false, done: false,
+    const due = Math.round(Date.now() + workSpan * (i + 1) / 4);
+    return { title, owner: p.name, due, accepted: false, done: false,
       reason: skilled.length ? "Has " + key + " skills" : "No one has this skill. Learn if you have time" };
   });
   await api(id + "/tasks", "PUT", tasks);
