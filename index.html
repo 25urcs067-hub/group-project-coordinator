@@ -1,0 +1,191 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Team Coordinator</title>
+<style>
+body{font-family:Arial;background:#eef2f6;color:#14213d;max-width:400px;margin:20px auto;padding:0 12px}
+input,button,progress{width:100%;padding:10px;margin-top:10px;box-sizing:border-box}
+button{background:#1f6f78;color:#fff;border:0}
+.card{background:#fff;padding:10px;margin-top:10px;white-space:pre-line;overflow-wrap:anywhere}
+</style>
+</head>
+<body>
+<h1>Team Coordinator</h1>
+
+<form id="create" hidden>
+  <input id="project" placeholder="Project name" required>
+  <label>Deadline <input id="deadline" type="date" required></label>
+  <input id="expected" placeholder="Member names (Ravi, Swetha, Anu)" required>
+  <button>Create group</button>
+</form>
+
+<div id="group" hidden>
+  <h2 id="title"></h2>
+  <div id="leader" hidden>
+    <input id="link" readonly>
+    <button id="copy">Copy link</button>
+    <div class="card" id="report"></div>
+    <button id="assign">Assign work</button>
+  </div>
+  <form id="join" hidden>
+    <input id="name" placeholder="Your name" required>
+    <input id="skills" placeholder="Skills (python, html, sql)" required>
+    <input id="hours" type="number" min="1" max="24" placeholder="Free hours per day" required>
+    <button>Join group</button>
+  </form>
+  <h3>Members</h3>
+  <div id="members"></div>
+  <h3>Tasks</h3>
+  <progress id="bar" max="4" value="0"></progress>
+  <div id="tasks"></div>
+</div>
+
+<script>
+const DB = "https://team-coordinator-c6883-default-rtdb.asia-southeast1.firebasedatabase.app";
+const words = {
+  database: ["database","sql","mysql","mongodb"],
+  backend: ["backend","python","java","node","php","c++"],
+  frontend: ["frontend","html","css","javascript","react"],
+  testing: ["testing","selenium"]
+};
+const el = id => document.getElementById(id);
+const id = new URLSearchParams(location.search).get("g");
+let group, me = "", isLeader = false;
+try {
+  me = localStorage.getItem("me_" + id) || "";
+  isLeader = localStorage.getItem("leader_" + id) === "yes";
+} catch (e) {}
+
+async function api(path, method = "GET", body) {
+  const r = await fetch(DB + "/groups/" + path + ".json",
+    { method, body: body && JSON.stringify(body) });
+  if (!r.ok) { alert("Database error " + r.status); throw new Error(r.status); }
+  return r.json();
+}
+
+function add(box, text, label, action) {
+  const d = document.createElement("div");
+  d.className = "card";
+  d.textContent = text;
+  if (label) {
+    const b = document.createElement("button");
+    b.textContent = label;
+    b.onclick = action;
+    d.appendChild(b);
+  }
+  el(box).appendChild(d);
+}
+
+function render() {
+  const members = Object.values(group.members || {});
+  const tasks = group.tasks || [];
+  const daysLeft = Math.ceil((new Date(group.deadline + "T23:59") - Date.now()) / 86400000);
+  el("title").textContent = group.project + " (" + Math.max(daysLeft, 0) + " days left)";
+  el("leader").hidden = !isLeader;
+  el("join").hidden = isLeader || !!me;
+
+  el("members").innerHTML = "";
+  members.forEach(m => add("members", m.name + " - " + m.skills + " (" + m.hours + " hrs/day)"));
+
+  const joined = members.map(m => m.name.toLowerCase());
+  const missing = group.expected.filter(n => !joined.includes(n.toLowerCase()));
+  const mins = Math.ceil(20 - (Date.now() - group.created) / 60000);
+  const pending = tasks.filter(t => !t.accepted).map(t => t.title);
+  el("report").textContent =
+    !missing.length ? "All members joined"
+    : mins > 0 ? "Waiting for: " + missing.join(", ") + "\n" + mins + " minutes left"
+    : "20 minutes over. Not joined (NO): " + missing.join(", ") + "\nPlease call them";
+  if (pending.length) el("report").textContent += "\nNot accepted: " + pending.join(", ");
+  el("assign").hidden = tasks.length > 0;
+
+  el("tasks").innerHTML = "";
+  tasks.forEach((t, i) => {
+    const waiting = i > 0 && !tasks[i - 1].done;
+    const late = !t.done && Date.now() > new Date(t.due + "T23:59");
+    const text = t.title + ": " + t.owner + "\n" + t.reason + "\nDue: " + t.due +
+      (t.done ? "\nCompleted" : waiting ? "\nWaiting for " + tasks[i - 1].title : "") +
+      (late ? "\nDELAYED" : "");
+    const mine = me.toLowerCase() === t.owner.toLowerCase();
+    if (mine && !t.accepted) add("tasks", text, "Accept", () => update(i, { accepted: true }));
+    else if (mine && !t.done && !waiting) add("tasks", text, "Mark done", () => update(i, { done: true }));
+    else if (isLeader && !t.accepted) add("tasks", text, "Give to next member", () => {
+      const next = members[(members.findIndex(m => m.name === t.owner) + 1) % members.length];
+      update(i, { owner: next.name, reason: "Changed by leader" });
+    });
+    else add("tasks", text);
+  });
+  el("bar").value = tasks.filter(t => t.done).length;
+}
+
+async function load() {
+  group = await api(id);
+  if (group) render();
+  else el("title").textContent = "Group not found";
+}
+
+async function update(i, change) {
+  await api(id + "/tasks/" + i, "PATCH", change);
+  load();
+}
+
+el("create").onsubmit = async e => {
+  e.preventDefault();
+  const gid = Math.random().toString(36).slice(2, 10);
+  await api(gid, "PUT", {
+    project: el("project").value.trim(),
+    deadline: el("deadline").value,
+    expected: el("expected").value.split(",").map(n => n.trim()).filter(Boolean),
+    created: Date.now()
+  });
+  try { localStorage.setItem("leader_" + gid, "yes"); } catch (err) {}
+  location.search = "?g=" + gid;
+};
+
+el("join").onsubmit = async e => {
+  e.preventDefault();
+  const name = el("name").value.trim();
+  if (Object.values(group.members || {}).some(m => m.name.toLowerCase() === name.toLowerCase()))
+    return alert("This name already joined");
+  await api(id + "/members", "POST", {
+    name, skills: el("skills").value.trim().toLowerCase(), hours: Number(el("hours").value)
+  });
+  me = name;
+  try { localStorage.setItem("me_" + id, name); } catch (err) {}
+  load();
+};
+
+el("assign").onclick = async () => {
+  await load();
+  const members = Object.values(group.members || {});
+  if (!members.length) return alert("No members joined yet");
+  const load_ = members.map(() => 0);
+  const end = new Date(group.deadline + "T12:00");
+  const days = Math.max(Math.round((end - Date.now()) / 86400000), 1);
+  const workDays = Math.max(days - 1, 1); // 1 day buffer
+  const tasks = ["Database","Backend","Frontend","Testing"].map((title, i) => {
+    const key = title.toLowerCase();
+    const skilled = members.filter(m => m.skills.split(/[,\s]+/).some(w => words[key].includes(w)));
+    const score = m => (load_[members.indexOf(m)] + 1) / m.hours;
+    const p = [...(skilled.length ? skilled : members)].sort((a, b) => score(a) - score(b))[0];
+    load_[members.indexOf(p)]++;
+    const due = new Date(Date.now() + Math.ceil((i + 1) * workDays / 4) * 86400000);
+    return { title, owner: p.name, due: due.toLocaleDateString("en-CA"), accepted: false, done: false,
+      reason: skilled.length ? "Has " + key + " skills" : "No one has this skill. Learn if you have time" };
+  });
+  await api(id + "/tasks", "PUT", tasks);
+  load();
+};
+
+el("copy").onclick = () => { el("link").select(); document.execCommand("copy"); el("copy").textContent = "Copied"; };
+
+if (id) {
+  el("group").hidden = false;
+  el("link").value = location.href;
+  load();
+  setInterval(load, 4000);
+} else el("create").hidden = false;
+</script>
+</body>
+</html>
