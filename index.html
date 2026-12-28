@@ -50,6 +50,12 @@ const words = {
   frontend: ["frontend","html","css","javascript","react"],
   testing: ["testing","selenium"]
 };
+const steps = {
+  Database: ["Design tables", "Create database and add test data"],
+  Backend: ["Write save and read code", "Connect to database and check"],
+  Frontend: ["Design screens", "Connect screens to backend"],
+  Testing: ["Test every screen", "Fix bugs and prepare demo"]
+};
 const el = id => document.getElementById(id);
 const id = new URLSearchParams(location.search).get("g");
 let group, me = "", isLeader = false;
@@ -104,9 +110,17 @@ function render() {
   tasks.forEach((t, i) => {
     const waiting = i > 0 && !tasks[i - 1].done;
     const late = !t.done && Date.now() > new Date(t.due + "T23:59");
-    const text = t.title + ": " + t.owner + "\n" + t.reason + "\nDue: " + t.due +
+    let text = t.title + ": " + t.owner + "\n" + t.reason + "\nDue: " + t.due +
       (t.done ? "\nCompleted" : waiting ? "\nWaiting for " + tasks[i - 1].title : "") +
       (late ? "\nDELAYED" : "");
+    const total = Math.round((new Date(group.deadline + "T12:00") - group.created) / 86400000);
+    const w = Math.max(total - 1, 1);
+    const first = Math.floor(i * w / 4) + 1, last = Math.ceil((i + 1) * w / 4);
+    text += "\n\nDay " + first + ": " + steps[t.title][0] + "\nDay " + last + ": " + steps[t.title][1];
+    if (late) {
+      const free = members.filter(m => !tasks.some(x => !x.done && x.owner === m.name));
+      text += "\nAvailable to help: " + (free.map(m => m.name).join(", ") || "no one is free");
+    }
     const mine = me.toLowerCase() === t.owner.toLowerCase();
     if (mine && !t.accepted) add("tasks", text, "Accept", () => update(i, { accepted: true }));
     else if (mine && !t.done && !waiting) add("tasks", text, "Mark done", () => update(i, { done: true }));
