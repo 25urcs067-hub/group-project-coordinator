@@ -239,7 +239,7 @@ el("create").onsubmit = async e => {
   const joinBy = ms(el("joinby").value);
   if (joinBy <= Date.now()) return alert("Join time must be later than now");
   if (ms(el("deadline").value) <= joinBy) return alert("Deadline must be after join time");
-  const gid = Math.random().toString(36).slice(2, 10);
+  const gid = crypto.randomUUID().replaceAll("-", "");
   await api(gid, "PUT", {
     project: el("project").value.trim(),
     deadline: el("deadline").value,
