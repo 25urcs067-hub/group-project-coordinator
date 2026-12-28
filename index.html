@@ -8,6 +8,7 @@
 body{font-family:Arial;background:#eef2f6;color:#14213d;max-width:400px;margin:20px auto;padding:0 12px}
 input,button,progress{width:100%;padding:10px;margin-top:10px;box-sizing:border-box}
 button{background:#1f6f78;color:#fff;border:0}
+button.no{background:#b23a48}
 .card{background:#fff;padding:10px;margin-top:10px;white-space:pre-line;overflow-wrap:anywhere}
 </style>
 </head>
@@ -39,6 +40,7 @@ button{background:#1f6f78;color:#fff;border:0}
   <h3>Members</h3>
   <div id="members"></div>
   <h3>Tasks</h3>
+  <div class="card" id="status" hidden></div>
   <progress id="bar" max="4" value="0"></progress>
   <div id="tasks"></div>
 </div>
@@ -68,6 +70,7 @@ try {
 // Works for numbers, "date time" and old date-only values
 const ms = v => typeof v === "number" ? v : Date.parse(v.includes("T") ? v : v + "T23:59");
 const show = v => new Date(ms(v)).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
+const same = (a, b) => a.toLowerCase() === b.toLowerCase();
 
 async function api(path, method = "GET", body) {
   const r = await fetch(DB + "/groups/" + path + ".json",
@@ -76,16 +79,17 @@ async function api(path, method = "GET", body) {
   return r.json();
 }
 
-function add(box, text, label, action) {
+function add(box, text, buttons = []) {
   const d = document.createElement("div");
   d.className = "card";
   d.textContent = text;
-  if (label) {
+  buttons.forEach(([label, action, style]) => {
     const b = document.createElement("button");
     b.textContent = label;
+    b.className = style || "";
     b.onclick = action;
     d.appendChild(b);
-  }
+  });
   el(box).appendChild(d);
 }
 
@@ -102,38 +106,71 @@ function render() {
 
   const joined = members.map(m => m.name.toLowerCase());
   const missing = group.expected.filter(n => !joined.includes(n.toLowerCase()));
-  const open = Date.now() < joinBy;
-  const pending = tasks.filter(t => !t.accepted).map(t => t.title);
-  el("report").textContent =
-    !missing.length ? "All members joined"
-    : open ? "Waiting for: " + missing.join(", ") + "\nJoin before " + show(joinBy)
+  const pending = tasks.filter(t => !t.accepted);
+  const allAccepted = tasks.length > 0 && !pending.length;
+
+  let report = !missing.length ? "All members joined"
+    : Date.now() < joinBy ? "Waiting for: " + missing.join(", ") + "\nJoin before " + show(joinBy)
     : "Join time over. Not joined (NO): " + missing.join(", ") + "\nPlease call them";
-  if (pending.length) el("report").textContent += "\nNot accepted: " + pending.join(", ");
+  pending.forEach(t => {
+    const why = t.open ? "Rejected by " + (t.rejectedBy || []).join(", ")
+      : Date.now() > ms(t.due) ? t.owner + " did not accept in time"
+      : "Waiting for " + t.owner + " to accept";
+    report += "\n" + t.title + ": " + why;
+  });
+  el("report").textContent = report;
   el("assign").hidden = tasks.length > 0;
 
+  el("status").hidden = !tasks.length;
+  el("status").textContent = allAccepted
+    ? "Everyone accepted. Work started"
+    : "Next step starts after all tasks are accepted (" + (tasks.length - pending.length) + "/" + tasks.length + ")";
+
   el("tasks").innerHTML = "";
+  const total = Math.round((ms(group.deadline) - group.created) / 86400000);
+  const w = Math.max(total - 1, 1);
+
   tasks.forEach((t, i) => {
-    const waiting = i > 0 && !tasks[i - 1].done;
     const late = !t.done && Date.now() > ms(t.due);
-    let text = t.title + ": " + t.owner + "\n" + t.reason + "\nDue: " + show(t.due) +
-      (t.done ? "\nCompleted" : waiting ? "\nWaiting for " + tasks[i - 1].title : "") +
-      (late ? "\nDELAYED" : "");
-    const total = Math.round((ms(group.deadline) - group.created) / 86400000);
-    const w = Math.max(total - 1, 1);
-    const first = Math.floor(i * w / 4) + 1, last = Math.ceil((i + 1) * w / 4);
-    text += "\n\nDay " + first + ": " + steps[t.title][0] + "\nDay " + last + ": " + steps[t.title][1];
-    if (late) {
-      const free = members.filter(m => !tasks.some(x => !x.done && x.owner === m.name));
+    const waiting = i > 0 && !tasks[i - 1].done;
+    const rejected = t.rejectedBy || [];
+    const mine = !!me && same(me, t.owner);
+
+    let text = t.title + ": " + (t.open ? "Not taken" : t.owner) + "\n" + t.reason + "\nDue: " + show(t.due);
+    if (t.open) text += "\nRejected by " + rejected.join(", ") + ". If you have time, learn and do it";
+
+    if (!t.accepted) {
+      if (late) text += "\nDELAYED - accept time is over. Leader will manage";
+    } else if (t.done) {
+      text += "\nCompleted";
+    } else if (!allAccepted) {
+      text += "\nAccepted. Waiting for others";
+    } else {
+      const first = Math.floor(i * w / 4) + 1, last = Math.ceil((i + 1) * w / 4);
+      text += "\n\nDay " + first + ": " + steps[t.title][0] + "\nDay " + last + ": " + steps[t.title][1];
+      if (waiting) text += "\nWaiting for " + tasks[i - 1].title;
+    }
+
+    if (late && (t.accepted || isLeader)) {
+      if (t.accepted) text += "\nDELAYED";
+      const free = members.filter(m => !tasks.some(x => !x.done && !x.open && x.owner === m.name));
       text += "\nAvailable to help: " + (free.map(m => m.name).join(", ") || "no one is free");
     }
-    const mine = me.toLowerCase() === t.owner.toLowerCase();
-    if (mine && !t.accepted) add("tasks", text, "Accept", () => update(i, { accepted: true }));
-    else if (mine && !t.done && !waiting) add("tasks", text, "Mark done", () => update(i, { done: true }));
-    else if (isLeader && !t.accepted) add("tasks", text, "Give to next member", () => {
-      const next = members[(members.findIndex(m => m.name === t.owner) + 1) % members.length];
-      update(i, { owner: next.name, reason: "Changed by leader" });
-    });
-    else add("tasks", text);
+
+    const buttons = [];
+    if (!t.accepted && !late) {
+      if (t.open && me && !rejected.some(n => same(n, me)))
+        buttons.push(["I will do this", () => take(i)]);
+      else if (!t.open && mine) {
+        buttons.push(["Accept", () => accept(i)]);
+        buttons.push(["Reject", () => reject(i), "no"]);
+      }
+    }
+    if (!t.accepted && isLeader) buttons.push(["Give to next member", () => giveNext(i)]);
+    if (t.accepted && mine && !t.done && allAccepted && !waiting)
+      buttons.push(["Mark done", () => update(i, { done: true })]);
+
+    add("tasks", text, buttons);
   });
   el("bar").value = tasks.filter(t => t.done).length;
 }
@@ -147,6 +184,57 @@ async function load() {
 async function update(i, change) {
   await api(id + "/tasks/" + i, "PATCH", change);
   load();
+}
+
+// Get the latest task, so an old screen cannot accept late work
+async function fresh(i) {
+  await load();
+  const t = group.tasks[i];
+  if (t.accepted || Date.now() > ms(t.due)) return null;
+  return t;
+}
+
+async function accept(i) {
+  const t = await fresh(i);
+  if (t && !t.open && same(t.owner, me)) update(i, { accepted: true });
+}
+
+async function reject(i) {
+  if (!confirm("Reject this work? Your team will see it.")) return;
+  const t = await fresh(i);
+  if (t && !t.open && same(t.owner, me))
+    update(i, { open: true, rejectedBy: [...(t.rejectedBy || []), t.owner] });
+}
+
+async function take(i) {
+  const t = await fresh(i);
+  if (!t) return;
+  if (!t.open) return alert("Someone already took this work");
+  update(i, { owner: me, open: false, accepted: true, reason: "Volunteered" });
+}
+
+async function giveNext(i) {
+  await load();
+  const t = group.tasks[i];
+  if (t.accepted) return;
+  const end = ms(group.deadline);
+  if (Date.now() >= end) return alert("Project deadline is over");
+
+  const members = Object.values(group.members || {});
+  const at = members.findIndex(m => m.name === t.owner);
+  const order = members.map((m, k) => members[(at + 1 + k) % members.length]);
+  const rejected = t.rejectedBy || [];
+  const next = order.find(m => m.name !== t.owner && !rejected.includes(m.name)) || order[0];
+  if (!next) return alert("No members");
+
+  const late = Date.now() > ms(t.due);
+  update(i, {
+    owner: next.name,
+    open: false,
+    rejectedBy: rejected.filter(n => n !== next.name),
+    due: late ? Math.round(Date.now() + (end - Date.now()) / 2) : t.due,
+    reason: "Given by leader"
+  });
 }
 
 el("create").onsubmit = async e => {
@@ -169,7 +257,7 @@ el("create").onsubmit = async e => {
 el("join").onsubmit = async e => {
   e.preventDefault();
   const name = el("name").value.trim();
-  if (Object.values(group.members || {}).some(m => m.name.toLowerCase() === name.toLowerCase()))
+  if (Object.values(group.members || {}).some(m => same(m.name, name)))
     return alert("This name already joined");
   await api(id + "/members", "POST", {
     name, skills: el("skills").value.trim().toLowerCase(), hours: Number(el("hours").value)
