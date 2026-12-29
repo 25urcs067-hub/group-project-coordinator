@@ -3,33 +3,34 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Team Coordinator</title>
+<title>AI Group Project Coordinator</title>
 <style>
 body{font-family:Arial;background:#eef2f6;color:#14213d;max-width:400px;margin:20px auto;padding:0 12px}
-input,button,progress{width:100%;padding:10px;margin-top:10px;box-sizing:border-box}
-button{background:#1f6f78;color:#fff;border:0}
+input,button,progress,textarea{width:100%;padding:10px;margin-top:10px;box-sizing:border-box}
+button,a.call{background:#1f6f78;color:#fff;border:0}
+a.call{display:block;padding:10px;margin-top:10px;text-align:center}
 button.no{background:#9b2c2c}
 .card{background:#fff;padding:10px;margin-top:10px;white-space:pre-line;overflow-wrap:anywhere}
 </style>
 </head>
 <body>
-<h1>Team Coordinator</h1>
-
+<h1>AI Group Project Coordinator</h1>
 <form id="create" hidden>
   <input id="project" placeholder="Project name" required>
+  <textarea id="description" rows="4" placeholder="Project pathi full-a ezhudhunga" required></textarea>
   <label>Join before <input id="joinby" type="datetime-local" required></label>
   <label>Project deadline <input id="deadline" type="datetime-local" required></label>
-  <input id="expected" placeholder="Member names (Ravi, Swetha, Anu)" required>
+  <textarea id="expected" placeholder="Name:Phone, Name:Phone" required></textarea>
   <button>Create group</button>
 </form>
-
 <div id="group" hidden>
   <h2 id="title"></h2>
   <div id="leader" hidden>
     <input id="link" readonly>
     <button id="copy">Copy link</button>
     <div class="card" id="report"></div>
-    <button id="assign">Assign work</button>
+    <div id="calls"></div>
+    <button id="assign">Assign work with AI</button>
   </div>
   <form id="join" hidden>
     <input id="name" placeholder="Your name" required>
@@ -44,44 +45,32 @@ button.no{background:#9b2c2c}
   <progress id="bar" max="100" value="0"></progress>
   <div id="tasks"></div>
 </div>
-
 <script>
 const DB = "https://team-coordinator-c6883-default-rtdb.asia-southeast1.firebasedatabase.app";
-const words = {
-  database: ["database","sql","mysql","mongodb"],
-  backend: ["backend","python","java","node","php","c++"],
-  frontend: ["frontend","html","css","javascript","react"],
-  testing: ["testing","selenium"]
-};
-const steps = {
-  Database: ["List the data needed", "Design tables", "Create database", "Add test data"],
-  Backend: ["Plan the functions", "Write save and read code", "Connect to database", "Check the results"],
-  Frontend: ["Draw the screens", "Design screens", "Connect screens to backend", "Check on mobile"],
-  Testing: ["Write test cases", "Test every screen", "Fix bugs", "Prepare demo"]
-};
+const AI_URL = "https://divine-silence-ed2d.25urcs067.workers.dev";// unga Worker URL
+
 const el = id => document.getElementById(id);
 const id = new URLSearchParams(location.search).get("g");
-let group, me = "", isLeader = false, assigning = false;
+let group, me = "", isLeader = false, assigning = false, tried = false, aiError = "";
 try {
   me = localStorage.getItem("me_" + id) || "";
   isLeader = localStorage.getItem("leader_" + id) === "yes";
 } catch (e) {}
 
-// Works for numbers, "date time" and old date-only values
-const ms = v => typeof v === "number" ? v : Date.parse(v.includes("T") ? v : v + "T23:59");
-const show = v => new Date(ms(v)).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
+const show = v => new Date(v).toLocaleString("en-IN",
+  { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
 const same = (a, b) => a.toLowerCase() === b.toLowerCase();
 
 async function api(path, method = "GET", body) {
   const r = await fetch(DB + "/groups/" + path + ".json",
     { method, body: body && JSON.stringify(body) });
-  if (!r.ok) { alert("Database error " + r.status); throw new Error(r.status); }
+  if (!r.ok) throw new Error("Database error " + r.status);
   return r.json();
 }
 
 const members = () => Object.values(group.members || {});
 const missingNames = () => group.expected.filter(n => !members().some(m => same(m.name, n)));
-const stepCount = t => t.done ? 4 : t.step || 0;
+const doneSteps = t => t.step || 0;
 
 function add(box, text, buttons = []) {
   const d = document.createElement("div");
@@ -98,17 +87,15 @@ function add(box, text, buttons = []) {
 }
 
 function dayPlan(t) {
-  const from = t.from || 1, n = (t.to || from) - from + 1;
-  const list = [];
+  const n = t.to - t.from + 1, s = t.steps.length, list = [];
   for (let d = 0; d < n; d++) {
-    const start = Math.floor(d * 4 / n);
-    const end = Math.max(Math.floor((d + 1) * 4 / n), start + 1);
-    list.push("Day " + (from + d) + ": " + steps[t.title].slice(start, end).join(", "));
+    const start = Math.floor(d * s / n);
+    const end = Math.max(Math.floor((d + 1) * s / n), start + 1);
+    list.push("Day " + (t.from + d) + ": " + t.steps.slice(start, end).join(", "));
   }
   return list.join("\n");
 }
 
-// Other members with the least unfinished work
 function helpers(owner) {
   const others = members().filter(m => !same(m.name, owner));
   if (!others.length) return "no other member";
@@ -119,63 +106,79 @@ function helpers(owner) {
 }
 
 function render() {
-  const list = members();
   const tasks = group.tasks || [];
-  const joinBy = group.joinBy || group.created + 20 * 60000;
   el("title").textContent = group.project + " (ends " + show(group.deadline) + ")";
   el("leader").hidden = !isLeader;
   el("join").hidden = isLeader || !!me;
-
   el("members").innerHTML = "";
-  list.forEach(m => add("members", m.name + " - " + m.skills + " (" + m.hours + " hrs/day)"));
+  members().forEach(m => add("members", m.name + " - " + m.skills + " (" + m.hours + " hrs/day)"));
 
-  const percent = tasks.length
-    ? Math.round(tasks.reduce((sum, t) => sum + stepCount(t), 0) * 100 / (tasks.length * 4)) : 0;
+  const total = tasks.reduce((n, t) => n + t.steps.length, 0);
+  const percent = total ? Math.round(tasks.reduce((n, t) => n + doneSteps(t), 0) * 100 / total) : 0;
   el("percent").textContent = percent + "% completed";
   el("bar").value = percent;
 
-  const missing = missingNames();
-  let report =
-    !missing.length ? "All members joined"
-    : Date.now() < joinBy ? "Waiting for: " + missing.join(", ") + "\nJoin before " + show(joinBy)
+  const missing = missingNames(), over = Date.now() >= group.joinBy;
+  let report = !missing.length ? "All members joined"
+    : !over ? "Waiting for: " + missing.join(", ") + "\nJoin before " + show(group.joinBy)
     : "Join time over. Not joined (NO): " + missing.join(", ") + "\nPlease call them";
   const names = f => tasks.filter(f).map(t => t.title + " (" + t.owner + ")").join(", ");
   const rejected = names(t => t.rejected);
   const pending = names(t => !t.accepted && !t.rejected);
-  const delayed = names(t => !t.done && Date.now() > ms(t.due));
+  const delayed = names(t => !t.done && Date.now() > t.due);
   if (rejected) report += "\nRejected: " + rejected;
   if (pending) report += "\nNot accepted: " + pending;
   if (delayed) report += "\nDelayed: " + delayed;
+  if (assigning) report += "\nAI is splitting the work...";
+  if (aiError) report += "\nAI failed: " + aiError + "\nPress Assign work to retry";
   el("report").textContent = report;
   el("assign").hidden = tasks.length > 0;
+  el("assign").disabled = assigning;
+
+  el("calls").innerHTML = "";
+  if (over) missing.forEach(n => {
+    const phone = (group.phones || [])[group.expected.indexOf(n)];
+    if (!phone) return;
+    const a = document.createElement("a");
+    a.className = "call";
+    a.href = "tel:" + phone;
+    a.textContent = "Call " + n;
+    el("calls").appendChild(a);
+  });
 
   const allAccepted = tasks.every(t => t.accepted);
   el("tasks").innerHTML = "";
   tasks.forEach((t, i) => {
-    const waiting = i > 0 && !tasks[i - 1].done;
-    const late = !t.done && Date.now() > ms(t.due);
+    const needs = (t.after || []).filter(n => tasks.some(x => x.title === n && !x.done));
+    const waiting = needs.length > 0;
+    const late = !t.done && Date.now() > t.due;
     let text = t.title + ": " + t.owner + "\n" + t.reason + "\nDue: " + show(t.due) +
-      "\n\n" + dayPlan(t) + "\n\nSteps finished: " + stepCount(t) + "/4";
+      "\n\n" + dayPlan(t) + "\n\nSteps finished: " + doneSteps(t) + "/" + t.steps.length;
     if (t.done) text += "\nCompleted";
     else if (t.rejected) text += "\nRejected. Leader must give it to someone else";
     else if (!t.accepted) text += late ? "\nAccept time over" : "\nNot accepted yet";
     else if (!allAccepted) text += "\nWaiting for all members to accept";
-    else if (waiting) text += "\nWaiting for " + tasks[i - 1].title;
+    else if (waiting) text += "\nWaiting for " + needs.join(", ");
     if (late) text += "\nDELAYED (project " + percent + "% completed)\nAvailable to help: " + helpers(t.owner);
 
-    const buttons = [];
-    const mine = same(me, t.owner);
+    const buttons = [], mine = same(me, t.owner);
     if (mine && !t.accepted && !t.rejected && !late) {
       buttons.push(["Accept", () => update(i, { accepted: true })]);
       buttons.push(["Reject", () => update(i, { rejected: true }), "no"]);
     }
     if (mine && !t.done && allAccepted && !waiting) {
-      const next = stepCount(t) + 1;
-      buttons.push(["Finish step " + next + ": " + steps[t.title][next - 1],
-        () => update(i, { step: next, done: next === 4 })]);
+      const next = doneSteps(t) + 1;
+      buttons.push(["Finish step " + next + ": " + t.steps[next - 1],
+        () => update(i, { step: next, done: next === t.steps.length })]);
     }
-    if (isLeader && !t.accepted && (t.rejected || late || Date.now() > (t.given || 0) + 20 * 60000))
+    if (isLeader && !t.done && (late || t.rejected ||
+        (!t.accepted && Date.now() > t.given + 20 * 60000)))
       buttons.push(["Give to next member", () => reassign(i)]);
+    if (t.after?.length) text += "\nDepends on: " + t.after.join(", ");
+    if (t.missing) text += "\nSkill gap: " + t.missing;
+    const used = (Date.now() - t.given) / (t.due - t.given);
+    if (!t.done && !late && used > doneSteps(t) / t.steps.length + 0.35)
+      text += "\nDELAY RISK: time pogudhu, steps kammi";
     add("tasks", text, buttons);
   });
 }
@@ -184,49 +187,61 @@ async function reassign(i) {
   const list = members(), t = group.tasks[i];
   if (list.length < 2) return alert("No other member to give this task");
   const next = list[(list.findIndex(m => same(m.name, t.owner)) + 1) % list.length];
-  // A late task needs a new due time so the next member can accept it
-  const due = Date.now() > ms(t.due) ? Math.max(ms(group.deadline), Date.now() + 3600000) : t.due;
+  const due = Date.now() > t.due ? Math.max(group.deadline, Date.now() + 3600000) : t.due;
   await update(i, { owner: next.name, reason: "Changed by leader", rejected: false,
     accepted: false, step: 0, given: Date.now(), due });
 }
 
-async function assignWork(auto) {
+async function askAI(list, days) {
+  const r = await fetch(AI_URL, { method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ project: group.project, description: group.description,
+      members: list, days }),
+    signal: AbortSignal.timeout(60000) });
+  const data = await r.json();
+  if (!r.ok) throw new Error(data.error || r.status);
+  return data.tasks;
+}
+
+async function assignWork() {
   if (assigning) return;
-  assigning = true;
+  assigning = true; tried = true; aiError = "";
   try {
     group = await api(id);
     if (group.tasks) return;
     const list = members();
-    if (!list.length) { if (!auto) alert("No members joined yet"); return; }
-    const span = ms(group.deadline) - Date.now();
-    if (span <= 0) { if (!auto) alert("Deadline is already over"); return; }
-    const days = Math.max(Math.floor(Math.ceil(span / 86400000) * 0.8), 1); // 5 days -> 4
-    const count = list.map(() => 0);
-    const tasks = ["Database","Backend","Frontend","Testing"].map((title, i) => {
-      const key = title.toLowerCase();
-      const skilled = list.filter(m => m.skills.split(/[,\s]+/).some(w => words[key].includes(w)));
-      const score = m => (count[list.indexOf(m)] + 1) / m.hours;
-      const p = [...(skilled.length ? skilled : list)].sort((a, b) => score(a) - score(b))[0];
-      count[list.indexOf(p)]++;
-      const from = Math.floor(i * days / 4) + 1;
-      const to = Math.max(Math.ceil((i + 1) * days / 4), from);
-      return { title, owner: p.name, from, to, step: 0, given: Date.now(),
-        due: Math.round(Date.now() + span * 0.8 * (i + 1) / 4),
-        accepted: false, rejected: false, done: false,
-        reason: skilled.length ? "Has " + key + " skills" : "No one has this skill. Learn if you have time" };
+    if (!list.length) throw new Error("No members joined yet");
+    const span = group.deadline - Date.now();
+    if (span <= 0) throw new Error("Deadline is already over");
+    render();
+    // Keep 20% of the time as buffer (5 days -> 4 days)
+    const days = Math.max(Math.floor(Math.ceil(span / 86400000) * 0.8), 1);
+    const plan = await askAI(list, days);
+    const n = plan.length;
+    const tasks = plan.map((p, i) => {
+      const from = Math.floor(i * days / n) + 1;
+      const to = Math.max(Math.ceil((i + 1) * days / n), from);
+      return { ...p, from, to, step: 0, given: Date.now(),
+        due: Math.round(Date.now() + span * 0.8 * (i + 1) / n),
+        accepted: false, rejected: false, done: false };
     });
-    await api(id + "/tasks", "PUT", tasks);
-    group.tasks = tasks;
+    if (!(await api(id + "/tasks"))) await api(id + "/tasks", "PUT", tasks);
+    group = await api(id);
+  } catch (e) {
+    aiError = e.message;
   } finally {
     assigning = false;
   }
 }
 
 async function load() {
-  group = await api(id);
-  if (!group) { el("title").textContent = "Group not found"; return; }
-  if (!group.tasks && !missingNames().length) await assignWork(true);
-  render();
+  try {
+    const fresh = await api(id);
+    if (!fresh) { el("title").textContent = "Group not found"; return; }
+    group = fresh;
+    if (isLeader && !group.tasks && !tried && !missingNames().length) await assignWork();
+    render();
+  } catch (e) { el("title").textContent = e.message; }
 }
 
 async function update(i, change) {
@@ -236,36 +251,40 @@ async function update(i, change) {
 
 el("create").onsubmit = async e => {
   e.preventDefault();
-  const joinBy = ms(el("joinby").value);
+  const joinBy = Date.parse(el("joinby").value);
+  const deadline = Date.parse(el("deadline").value);
   if (joinBy <= Date.now()) return alert("Join time must be later than now");
-  if (ms(el("deadline").value) <= joinBy) return alert("Deadline must be after join time");
-  const gid = crypto.randomUUID().replaceAll("-", "");
-  await api(gid, "PUT", {
-    project: el("project").value.trim(),
-    deadline: el("deadline").value,
-    joinBy,
-    expected: el("expected").value.split(",").map(n => n.trim()).filter(Boolean),
-    created: Date.now()
-  });
+  if (deadline <= joinBy) return alert("Deadline must be after join time");
+  const people = el("expected").value.split(",")
+    .map(x => x.split(":").map(y => y.trim())).filter(x => x[0]);
+  const gid = crypto.randomUUID().replace(/-/g, "");
+  try {
+    await api(gid, "PUT", { project: el("project").value.trim(),
+      description: el("description").value.trim(), deadline, joinBy,
+      expected: people.map(x => x[0]), phones: people.map(x => x[1] || "") });
+  } catch (err) { return alert(err.message); }
   try { localStorage.setItem("leader_" + gid, "yes"); } catch (err) {}
   location.search = "?g=" + gid;
 };
 
 el("join").onsubmit = async e => {
   e.preventDefault();
-  const name = el("name").value.trim();
+  const typed = el("name").value.trim();
+  const name = group.expected.find(n => same(n, typed));
+  if (!name) return alert("Use the name your leader added");
   if (members().some(m => same(m.name, name))) return alert("This name already joined");
-  await api(id + "/members", "POST", {
-    name, skills: el("skills").value.trim().toLowerCase(), hours: Number(el("hours").value)
-  });
+  await api(id + "/members", "POST", { name,
+    skills: el("skills").value.trim().toLowerCase(), hours: Number(el("hours").value) });
   me = name;
   try { localStorage.setItem("me_" + id, name); } catch (err) {}
   await load();
 };
 
-el("assign").onclick = async () => { await assignWork(false); render(); };
-
-el("copy").onclick = () => { el("link").select(); document.execCommand("copy"); el("copy").textContent = "Copied"; };
+el("assign").onclick = async () => { await assignWork(); render(); };
+el("copy").onclick = async () => {
+  await navigator.clipboard.writeText(el("link").value);
+  el("copy").textContent = "Copied";
+};
 
 if (id) {
   el("group").hidden = false;
@@ -273,6 +292,86 @@ if (id) {
   load();
   setInterval(load, 4000);
 } else el("create").hidden = false;
+</script>
+<div id="extra" hidden>
+<h3>Dashboard</h3><div id="dash"></div>
+<h3>Files (Drive / GitHub links)</h3><div id="files"></div>
+<input id="flink" placeholder="https://..."><button id="fadd">Share link</button>
+<h3>AI Assistant</h3><input id="q" placeholder="Project doubt kelunga">
+<button id="ask">Ask</button><button id="voice">Speak</button><div class="card" id="ans"></div>
+<button id="notify">Turn on reminders</button><button id="pdf">PDF report</button>
+</div>
+<style>@media print{input,button,textarea,form,#leader,a.call{display:none!important}}</style>
+<script>
+const baseRender = render;
+const sent = new Set();
+let alerts = false;
+render = function () {
+  baseRender();
+  el("extra").hidden = false;
+  const tasks = group.tasks || [];
+  el("dash").innerHTML = "";
+  members().forEach(m => {
+    const mine = tasks.filter(t => same(t.owner, m.name));
+    const total = mine.reduce((n, t) => n + t.steps.length, 0);
+    const done = mine.reduce((n, t) => n + doneSteps(t), 0);
+    add("dash", m.name + ": " + mine.length + " task, " + done + "/" + total + " steps");
+    const p = document.createElement("progress");
+    p.max = total || 1; p.value = done;
+    el("dash").lastChild.appendChild(p);
+  });
+  el("files").innerHTML = "";
+  Object.values(group.files || {}).forEach(f => {
+    const a = document.createElement("a");
+    a.href = f.url; a.target = "_blank"; a.rel = "noopener";
+    a.textContent = f.by + ": " + f.url;
+    a.className = "card"; a.style.display = "block";
+    el("files").appendChild(a);
+  });
+  if (alerts) tasks.forEach(t => {
+    const key = t.title + t.due;
+    if (t.done || !same(t.owner, me) || t.due - Date.now() > 86400000 || sent.has(key)) return;
+    sent.add(key);
+    try { new Notification(t.title + " due: " + show(t.due)); } catch (e) {}
+  });
+};
+el("fadd").onclick = async () => {
+  const url = el("flink").value.trim();
+  if (!/^https?:\/\//i.test(url)) return alert("Full https link podunga");
+  await api(id + "/files", "POST", { url, by: me || "Leader" });
+  el("flink").value = "";
+  await load();
+};
+async function ask(speak) {
+  const question = el("q").value.trim();
+  if (!question) return;
+  el("ans").textContent = "Thinking...";
+  try {
+    const r = await fetch(AI_URL, { method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ question, context: { me, project: group.project,
+        description: group.description, tasks: group.tasks || [] } }) });
+    const data = await r.json();
+    if (!r.ok) throw new Error(data.error);
+    el("ans").textContent = data.answer;
+    if (speak) speechSynthesis.speak(new SpeechSynthesisUtterance(data.answer));
+  } catch (e) { el("ans").textContent = "AI failed: " + e.message; }
+}
+el("ask").onclick = () => ask(false);
+el("voice").onclick = () => {
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SR) return alert("Voice indha browser-la illa. Chrome use pannunga");
+  const rec = new SR();
+  rec.lang = "en-IN";
+  rec.onresult = e => { el("q").value = e.results[0][0].transcript; ask(true); };
+  rec.start();
+};
+el("notify").onclick = async () => {
+  if (!window.Notification) return alert("Indha browser-la notification illa");
+  alerts = await Notification.requestPermission() === "granted";
+  el("notify").textContent = alerts ? "Reminders on" : "Permission kudukala";
+};
+el("pdf").onclick = () => window.print();
 </script>
 </body>
 </html>
